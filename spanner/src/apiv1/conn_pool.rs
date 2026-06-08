@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use google_cloud_gax::conn::{ConnectionManager as GRPCConnectionManager, ConnectionOptions, Environment, Error};
 use google_cloud_googleapis::spanner::v1::spanner_client::SpannerClient;
 
@@ -12,6 +14,8 @@ pub const SCOPES: [&str; 2] = [
 
 pub struct ConnectionManager {
     inner: GRPCConnectionManager,
+    /// Per-request gRPC deadline applied to every client minted by `conn()`.
+    call_timeout: Option<Duration>,
 }
 
 impl ConnectionManager {
@@ -21,8 +25,19 @@ impl ConnectionManager {
         domain: &str,
         conn_options: &ConnectionOptions,
     ) -> Result<Self, Error> {
+        Self::new_with_call_timeout(pool_size, environment, domain, conn_options, None).await
+    }
+
+    pub async fn new_with_call_timeout(
+        pool_size: usize,
+        environment: &Environment,
+        domain: &str,
+        conn_options: &ConnectionOptions,
+        call_timeout: Option<Duration>,
+    ) -> Result<Self, Error> {
         Ok(ConnectionManager {
             inner: GRPCConnectionManager::new(pool_size, domain, AUDIENCE, environment, conn_options).await?,
+            call_timeout,
         })
     }
 
@@ -32,6 +47,6 @@ impl ConnectionManager {
 
     pub fn conn(&self) -> Client {
         let conn = self.inner.conn();
-        Client::new(SpannerClient::new(conn))
+        Client::new(SpannerClient::new(conn)).with_call_timeout(self.call_timeout)
     }
 }

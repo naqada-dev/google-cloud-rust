@@ -61,6 +61,9 @@ pub struct ChannelConfig {
     pub http2_keep_alive_interval: Option<Duration>,
     pub keep_alive_timeout: Option<Duration>,
     pub keep_alive_while_idle: Option<bool>,
+    /// Per-request gRPC deadline (`grpc-timeout`) applied to every Spanner RPC. `None` ⇒ no per-call
+    /// deadline (only the endpoint `timeout`/keepalive apply).
+    pub call_timeout: Option<Duration>,
 }
 
 impl Default for ChannelConfig {
@@ -72,6 +75,7 @@ impl Default for ChannelConfig {
             http2_keep_alive_interval: None,
             keep_alive_timeout: None,
             keep_alive_while_idle: None,
+            call_timeout: None,
         }
     }
 }
@@ -207,8 +211,14 @@ impl Client {
             keep_alive_timeout: config.channel_config.keep_alive_timeout,
             keep_alive_while_idle: config.channel_config.keep_alive_while_idle,
         };
-        let conn_pool =
-            ConnectionManager::new(pool_size, &config.environment, config.endpoint.as_str(), &options).await?;
+        let conn_pool = ConnectionManager::new_with_call_timeout(
+            pool_size,
+            &config.environment,
+            config.endpoint.as_str(),
+            &options,
+            config.channel_config.call_timeout,
+        )
+        .await?;
         let session_manager = SessionManager::new(
             database,
             conn_pool,

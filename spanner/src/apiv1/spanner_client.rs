@@ -38,11 +38,14 @@ pub(crate) fn ping_query_request(session_name: impl Into<String>) -> ExecuteSqlR
 }
 
 fn default_setting() -> RetrySetting {
+    // Bounded per-RPC retry: take 20→6, max_delay 10s→1s. With keepalive killing dead connections fast,
+    // a handful of retries on a FRESH connection is plenty; the old 20×≤10s budget could spin for minutes
+    // inside a single transaction attempt on a flaky/black-holed connection (the observed "hung RPC" tail).
     RetrySetting {
         from_millis: 50,
-        max_delay: Some(Duration::from_secs(10)),
+        max_delay: Some(Duration::from_secs(1)),
         factor: 1u64,
-        take: 20,
+        take: 6,
         codes: vec![Code::Unavailable, Code::Unknown],
     }
 }
@@ -52,6 +55,9 @@ pub struct Client {
     inner: SpannerClient<Channel>,
     metadata: MetadataMap,
     metrics: Arc<MetricsRecorder>,
+    /// Optional per-request gRPC deadline (`grpc-timeout`). Applied in `create_request` to EVERY RPC so a
+    /// single call can't run unbounded; the server is told the deadline too. `None` ⇒ no per-call deadline.
+    call_timeout: Option<Duration>,
 }
 
 impl Client {
@@ -62,6 +68,7 @@ impl Client {
             inner: inner.max_decoding_message_size(i32::MAX as usize),
             metadata: Default::default(),
             metrics: Arc::new(MetricsRecorder::default()),
+            call_timeout: None,
         }
     }
 
@@ -71,7 +78,14 @@ impl Client {
             inner: self.inner,
             metadata,
             metrics: self.metrics,
+            call_timeout: self.call_timeout,
         }
+    }
+
+    /// set a per-request gRPC deadline applied to every RPC issued by this client.
+    pub(crate) fn with_call_timeout(mut self, call_timeout: Option<Duration>) -> Client {
+        self.call_timeout = call_timeout;
+        self
     }
 
     pub(crate) fn with_metrics(mut self, metrics: Arc<MetricsRecorder>) -> Client {
@@ -597,6 +611,11 @@ impl Client {
                     target.append_bin(k, v.clone());
                 }
             }
+        }
+        // Per-request gRPC deadline (`grpc-timeout`): bounds each RPC at the protocol layer (server-aware),
+        // so a single call can't hang unbounded — without cancelling the caller's future.
+        if let Some(t) = self.call_timeout {
+            req.set_timeout(t);
         }
         req
     }
