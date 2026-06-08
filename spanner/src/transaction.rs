@@ -169,6 +169,51 @@ impl Transaction {
         RowIterator::new(session, reader, Some(options.call_options), self.disable_route_to_leader).await
     }
 
+    /// dml_returning executes a DML statement that has a `THEN RETURN` clause and returns the resulting
+    /// rows. Unlike [`query`](Self::query), it consumes a transaction sequence number (like
+    /// [`update`](crate::transaction_rw::ReadWriteTransaction::update)), so a returning-DML can be combined
+    /// with other DML in the same read-write transaction without a `seqno=0` collision.
+    pub async fn dml_returning(&mut self, statement: Statement) -> Result<RowIterator<'_, impl Reader>, Status> {
+        self.dml_returning_with_option(statement, QueryOptions::default()).await
+    }
+
+    /// dml_returning_with_option is [`dml_returning`](Self::dml_returning) with explicit query options.
+    pub async fn dml_returning_with_option(
+        &mut self,
+        statement: Statement,
+        options: QueryOptions,
+    ) -> Result<RowIterator<'_, impl Reader>, Status> {
+        let request = ExecuteSqlRequest {
+            session: self.session.as_ref().unwrap().session.name.to_string(),
+            transaction: Some(self.transaction_selector.clone()),
+            sql: statement.sql,
+            params: Some(Struct {
+                fields: statement.params,
+            }),
+            param_types: statement.param_types,
+            resume_token: vec![],
+            query_mode: options.mode.into(),
+            partition_token: vec![],
+            // The one difference from `query_with_option`: a real, monotonically increasing seqno from
+            // the same counter `update`/`batch_update` use — so multiple DML in one tx don't collide.
+            seqno: self.sequence_number.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            query_options: options.optimizer_options,
+            request_options: Transaction::create_request_options(
+                options.call_options.priority,
+                self.transaction_tag.clone(),
+            ),
+            data_boost_enabled: false,
+            directed_read_options: None,
+            last_statement: false,
+        };
+        let session = self.session.as_mut().unwrap().deref_mut();
+        let reader = StatementReader {
+            enable_resume: options.enable_resume,
+            request,
+        };
+        RowIterator::new(session, reader, Some(options.call_options), self.disable_route_to_leader).await
+    }
+
     /// read returns a RowIterator for reading multiple rows from the database.
     /// ```
     /// use google_cloud_spanner::key::Key;
